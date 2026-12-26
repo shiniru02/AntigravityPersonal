@@ -233,7 +233,7 @@ pub struct Status {
     /// client's (D13, P34).
     pub relay_egress: Option<crate::egress::ClientEgress>,
     /// In the order of `Addon::ALL`.
-    pub addons: [crate::addons::Row; 2],
+    pub addons: [crate::addons::Row; 1],
 }
 
 impl Status {
@@ -341,6 +341,8 @@ pub enum Cmd {
     SetAddon(Addon, bool),
     /// A new version of the add-on is out.
     UpdateAddon(Addon),
+    /// Takes the old Russian-interface add-on off, once per start.
+    RetireLangpack,
     /// Signs the patched app so that its own updater works (macOS).
     AllowUpdates(PathBuf),
     SetOwnProxy { text: String, enable: bool },
@@ -669,6 +671,16 @@ fn run_worker(
                 push_status(&mut ctx, Scan::Deep);
                 ctx.busy(None);
             }
+            Cmd::RetireLangpack => match crate::addons::retire_langpack() {
+                None => {}
+                Some(Ok(())) => ctx.log(
+                    Level::Ok,
+                    "Дополнение «Русский интерфейс» удалено: русский теперь есть в самом Antigravity.",
+                ),
+                Some(Err(e)) => {
+                    ctx.log(Level::Err, format!("Старый русификатор удалить не получилось — {e}"))
+                }
+            },
             Cmd::UpdateAddon(addon) => {
                 let title = addon.title();
                 ctx.busy(Some(title));

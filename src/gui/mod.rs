@@ -141,6 +141,7 @@ impl App {
         if std::env::args().any(|a| a == update::AFTER_UPDATE_FLAG) {
             worker.send(Cmd::AfterUpdate(update::previous_copy()));
         }
+        worker.send(Cmd::RetireLangpack);
         let addon_worker = worker.clone();
         crate::addons::watch(move |addon| addon_worker.send(Cmd::UpdateAddon(addon)));
         let update_ctx = cc.egui_ctx.clone();

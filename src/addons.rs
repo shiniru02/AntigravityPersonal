@@ -1,26 +1,28 @@
-//! Two third-party add-ons for Antigravity, each behind a switch of its own:
-//! the Russian interface (CHANPAJN/antigravity-langpack) and the limits panel
+//! A third-party add-on for Antigravity behind a switch: the limits panel
 //! (yuhuan-dev/antigravity-usage-monitor).
 //!
-//! Nothing of theirs is inside this program: both have licences of their own and are fetched
-//! from their authors when the switch goes on. The version is pinned and what
-//! arrived is compared with the digest recorded here, so a changed or taken
-//! over repository cannot put other code on the machine.
+//! Nothing of it is inside this program: it has a licence of its own and is
+//! fetched from its author when the switch goes on. The pinned version is
+//! compared with the digest recorded here, so a changed or taken over
+//! repository cannot put other code on the machine.
 //!
-//! Both also follow their authors' releases, unpinned, by the user's decision
-//! (2026-12-14): they come out every few days, right after Antigravity, and
-//! each version waited for a release of this program. Those versions nobody
-//! here has read. The limits archive is at least compared with the digest
-//! GitHub gives for it; the language pack has none.
+//! It also follows its author's releases, unpinned, by the user's decision
+//! (2026-12-14): they come out every few days, right after Antigravity. Those
+//! versions nobody here has read; each archive is at least compared with the
+//! digest GitHub gives for it.
 //!
 //! Off undoes what on did and keeps the files: the next on needs no network.
 //!
-//! Both draw inside Antigravity's window through Chromium's debugging port,
-//! which Antigravity opens only when started with `DEBUG_PORT_FLAG`. So a
-//! switch also starts a running Antigravity again, and on Windows the limits
-//! switch writes the flag into its shortcuts. Without that the plugin was on
-//! and nothing appeared (2026-12-12); closing the window by hand does not help
-//! either, the program stays in the tray.
+//! It draws inside Antigravity's window through Chromium's debugging port,
+//! which Antigravity opens only when started with `DEBUG_PORT_FLAG`. So the
+//! switch also starts a running Antigravity again, and on Windows it writes the
+//! flag into its shortcuts. Without that the plugin was on and nothing appeared
+//! (2026-12-12); closing the window by hand does not help either, the program
+//! stays in the tray.
+//!
+//! The Russian interface (CHANPAJN/antigravity-langpack) was a second add-on
+//! until Antigravity learned Russian itself (2026-12-26): `retire_langpack`
+//! takes it off the machines that still have it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,7 +31,6 @@ use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Addon {
-    Russian,
     Limits,
 }
 
@@ -41,14 +42,7 @@ pub struct Row {
     pub outdated: bool,
 }
 
-const LANGPACK_VERSION: &str = "1.11.1";
-const LANGPACK_URL: &str = "https://codeload.github.com/CHANPAJN/antigravity-langpack/tar.gz/8940711a9b410820dd29c7762e0ca93158e5cf7d";
-/// Of the unpacked files (`tree_digest`), not of the archive: GitHub makes that
-/// archive on request and does not promise the same bytes every time.
-const LANGPACK_TREE: &str = "48192c63d9d9ec9fb67a75ef5365b6fef99949cdf6437f9d10518e91bbaedc42";
-
 /// By number: an account that takes over an author's name does not get it.
-const LANGPACK_REPO: &str = "https://api.github.com/repositories/1468774603";
 const LIMITS_REPO: &str = "https://api.github.com/repositories/1417850082";
 const LIMITS_ASSET: &str = "usage-monitor.zip";
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -59,8 +53,8 @@ const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 struct Release {
     version: String,
     url: String,
-    /// SHA-256 of the archive, where GitHub gives one.
-    sha256: Option<String>,
+    /// SHA-256 of the archive.
+    sha256: String,
 }
 
 /// How a downloaded version is told to be the right one.
@@ -68,16 +62,14 @@ struct Release {
 enum Proof {
     Tree(&'static str),
     Archive(String),
-    /// Nothing but the version it names itself.
-    Version,
 }
 
 /// The latest releases, once asked for, in the order of `Addon::ALL`.
-static LATEST: Mutex<[Option<Release>; 2]> = Mutex::new([None, None]);
+static LATEST: Mutex<[Option<Release>; 1]> = Mutex::new([None]);
 
-const LIMITS_VERSION: &str = "1.6.4";
-const LIMITS_URL: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/download/v1.6.4/usage-monitor.zip";
-const LIMITS_TREE: &str = "b86745396fdb93818cd86e73990d8af8dcb73ed7f9f328b1e7d176b6a1793bbb";
+const LIMITS_VERSION: &str = "1.6.6";
+const LIMITS_URL: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/download/v1.6.6/usage-monitor.zip";
+const LIMITS_TREE: &str = "68dff8ecbf6b514547989930f0c4cf78699b2c36ef5a01faba10565a052887ed";
 const LIMITS_NAME: &str = "usage-monitor";
 
 pub const DEBUG_PORT_FLAG: &str = "--remote-debugging-port=0";
@@ -88,25 +80,20 @@ pub fn need_debug_port() -> bool {
 }
 
 const ARCHIVE_LIMIT: usize = 64 * 1024 * 1024;
-/// The language pack fetches its own Node (~30 MB) when there is none.
+/// For the language pack's uninstaller.
 const INSTALL_LIMIT: Duration = Duration::from_secs(360);
 
 impl Addon {
-    pub const ALL: [Addon; 2] = [Addon::Russian, Addon::Limits];
+    pub const ALL: [Addon; 1] = [Addon::Limits];
 
     pub fn title(self) -> &'static str {
         match self {
-            Addon::Russian => "Русский интерфейс",
             Addon::Limits => "Показ лимитов",
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
-            Addon::Russian => {
-                "Переводит Antigravity на русский. Стороннее дополнение antigravity-langpack, \
-                 работает отдельной фоновой службой. Antigravity перезапустится."
-            }
             Addon::Limits => {
                 "Остаток лимитов и расход токенов в окне Antigravity. Сторонний плагин \
                  usage-monitor. Antigravity перезапустится."
@@ -116,14 +103,12 @@ impl Addon {
 
     fn dir(self) -> PathBuf {
         match self {
-            Addon::Russian => home().join(".antigravity-langpack"),
             Addon::Limits => gemini_config().join("plugins").join(LIMITS_NAME),
         }
     }
 
     fn manifest(self) -> &'static str {
         match self {
-            Addon::Russian => "package.json",
             Addon::Limits => "plugin.json",
         }
     }
@@ -131,7 +116,6 @@ impl Addon {
     /// The pinned version, its address and digest.
     fn pinned(self) -> (&'static str, &'static str, &'static str) {
         match self {
-            Addon::Russian => (LANGPACK_VERSION, LANGPACK_URL, LANGPACK_TREE),
             Addon::Limits => (LIMITS_VERSION, LIMITS_URL, LIMITS_TREE),
         }
     }
@@ -142,17 +126,13 @@ impl Addon {
         let (version, url, tree) = self.pinned();
         let latest = LATEST.lock().ok().and_then(|l| l[self as usize].clone());
         match latest.filter(|l| crate::update::newer(version, &l.version)) {
-            Some(l) => (l.version, l.url, l.sha256.map_or(Proof::Version, Proof::Archive)),
+            Some(l) => (l.version, l.url, Proof::Archive(l.sha256)),
             None => (version.into(), url.into(), Proof::Tree(tree)),
         }
     }
 
     fn ask_latest(self) -> Option<Release> {
-        let repo = match self {
-            Addon::Russian => LANGPACK_REPO,
-            Addon::Limits => LIMITS_REPO,
-        };
-        let url = format!("{repo}/releases/latest");
+        let url = format!("{LIMITS_REPO}/releases/latest");
         let body = crate::update::get(&url, "application/vnd.github+json", 2 * 1024 * 1024).ok()?;
         self.release(&String::from_utf8_lossy(&body))
     }
@@ -165,17 +145,13 @@ impl Addon {
         if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
             return None;
         }
-        if self == Addon::Russian {
-            let url = format!("{LANGPACK_REPO}/tarball/v{version}");
-            return Some(Release { version, url, sha256: None });
-        }
         let text = |asset: &serde_json::Value, key: &str| Some(asset.get(key)?.as_str()?.to_string());
         let assets = json.get("assets")?.as_array()?;
         let asset = assets.iter().find(|a| text(a, "name").as_deref() == Some(LIMITS_ASSET))?;
         let url = text(asset, "browser_download_url")?;
         let sha256 = text(asset, "digest")?.strip_prefix("sha256:")?.to_ascii_lowercase();
         url.starts_with("https://github.com/")
-            .then_some(Release { version, url, sha256: Some(sha256) })
+            .then_some(Release { version, url, sha256 })
     }
 
     fn installed_version(self) -> Option<String> {
@@ -183,14 +159,9 @@ impl Addon {
     }
 
     fn is_on(self) -> bool {
-        match self {
-            Addon::Russian => autostart_file().exists(),
-            Addon::Limits => {
-                self.installed_version().is_some()
-                    && std::fs::read_to_string(gemini_config().join("config.json"))
-                        .map_or(true, |text| plugin_enabled(&text))
-            }
-        }
+        self.installed_version().is_some()
+            && std::fs::read_to_string(gemini_config().join("config.json"))
+                .map_or(true, |text| plugin_enabled(&text))
     }
 
     pub fn row(self) -> Row {
@@ -206,27 +177,6 @@ impl Addon {
     /// the pinned version.
     pub fn set(self, on: bool) -> Result<(), String> {
         match (self, on) {
-            (Addon::Russian, true) => {
-                if self.installed_version().is_none() || self.row().outdated {
-                    self.fetch()?;
-                }
-                let said = run_as_user(&self.dir(), &russian_on(&self.dir()))?;
-                self.expect(true, &said)?;
-                restart_around(|| Ok(()))
-            }
-            (Addon::Russian, false) => {
-                let said = run_as_user(&self.dir(), &russian_off(&self.dir()))?;
-                self.expect(false, &said)?;
-                restart_around(|| {
-                    // Its uninstaller takes the flag out of the shortcuts, and
-                    // the limits panel may still need it.
-                    #[cfg(windows)]
-                    if Addon::Limits.is_on() {
-                        flag_shortcuts(&Addon::Limits.dir(), true)?;
-                    }
-                    Ok(())
-                })
-            }
             (Addon::Limits, true) => {
                 if self.installed_version().is_none() || self.row().outdated {
                     self.fetch()?;
@@ -238,18 +188,13 @@ impl Addon {
     }
 
     /// Brings a switched-on add-on to the latest version and says which.
-    /// Antigravity stays open: the language pack's service starts anew and
-    /// translates the window through the same debugging port, and a changed
-    /// `plugin.json` makes Antigravity load the limits plugin again.
+    /// Antigravity stays open: a changed `plugin.json` makes it load the plugin
+    /// again.
     pub fn update(self) -> Result<Option<String>, String> {
         if !self.is_on() || !self.row().outdated {
             return Ok(None);
         }
         self.fetch()?;
-        if self == Addon::Russian {
-            let said = run_as_user(&self.dir(), &russian_on(&self.dir()))?;
-            self.expect(true, &said)?;
-        }
         Ok(self.installed_version())
     }
 
@@ -262,16 +207,6 @@ impl Addon {
             flag_shortcuts(&self.dir(), need_debug_port())?;
             Ok(())
         })
-    }
-
-    /// The scripts' own exit codes say little; whether the service is
-    /// registered is the fact that matters.
-    fn expect(self, on: bool, said: &str) -> Result<(), String> {
-        if self.is_on() == on {
-            return Ok(());
-        }
-        let last = said.lines().map(str::trim).rfind(|l| l.len() > 2);
-        Err(last.unwrap_or("установщик ничего не ответил").to_string())
     }
 
     /// Downloads the pinned version, checks it and lays it over what is there,
@@ -288,7 +223,7 @@ impl Addon {
             let sum = crate::update::sha256_hex(&bytes);
             std::fs::write(&archive, bytes).map_err(|e| format!("запись архива: {e}"))?;
             unpack(&archive, &unpacked)?;
-            // Both archives hold one directory with everything in it.
+            // The archive holds one directory with everything in it.
             let root = std::fs::read_dir(&unpacked)
                 .ok()
                 .and_then(|mut d| d.next()?.ok())
@@ -301,7 +236,6 @@ impl Addon {
                 && match proof {
                     Proof::Tree(want) => got == want,
                     Proof::Archive(want) => sum == want,
-                    Proof::Version => true,
                 };
             if !same {
                 return Err("файлы не совпали с проверенной версией, установка отменена".into());
@@ -501,8 +435,7 @@ fn gemini_config() -> PathBuf {
     home().join(".gemini").join("config")
 }
 
-/// What starts the language pack at sign-in; its installer writes it and its
-/// uninstaller takes it away.
+/// What started the language pack at sign-in; its uninstaller takes it away.
 fn autostart_file() -> PathBuf {
     #[cfg(windows)]
     return PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
@@ -640,19 +573,48 @@ fn copy_tree(from: &Path, to: &Path, last: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-// --- the language pack's own scripts --------------------------------------------
+// --- the language pack, now taken away ----------------------------------------
 
-/// Its installer: finds or downloads Node, registers the service, starts it.
-#[cfg(not(windows))]
-fn russian_on(_dir: &Path) -> String {
-    let mut script = String::from("sh ./install.sh --lang ru --no-mac-launcher");
-    if cfg!(target_os = "macos") {
-        // It starts the service twice, through launchd and by itself, and two
-        // copies that come up together both stay. Ended, only launchd's own
-        // comes back.
-        script.push_str("; sleep 2; /usr/bin/pkill -f \"$PWD/src/daemon[.]mjs\"");
+fn langpack_dir() -> PathBuf {
+    home().join(".antigravity-langpack")
+}
+
+/// Takes the language pack off this machine, if it is there: its uninstaller
+/// stops the service and its start at sign-in, then its folder goes. `None`
+/// when there was nothing to take away.
+pub fn retire_langpack() -> Option<Result<(), String>> {
+    let dir = langpack_dir();
+    if !dir.exists() && !autostart_file().exists() {
+        return None;
     }
-    script
+    Some((|| {
+        if dir.join("cli.mjs").exists() {
+            let said = run_as_user(&dir, &russian_off(&dir))?;
+            if autostart_file().exists() {
+                let last = said.lines().map(str::trim).rfind(|l| l.len() > 2);
+                return Err(last.unwrap_or("удаление ничего не ответило").to_string());
+            }
+        } else if autostart_file().exists() {
+            std::fs::remove_file(autostart_file()).map_err(|e| format!("автозапуск: {e}"))?;
+        }
+        // Its uninstaller takes the flag out of the shortcuts, and the limits
+        // panel may still need it.
+        #[cfg(windows)]
+        if Addon::Limits.is_on() {
+            flag_shortcuts(&Addon::Limits.dir(), true)?;
+        }
+        // On Windows a service that is still stopping holds its node.exe.
+        let mut tries = 0;
+        loop {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(_) if tries < 20 => tries += 1,
+                Err(e) => return Err(format!("папка {}: {e}", dir.display())),
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    })())
 }
 
 /// Through `cli.mjs` and not `install.sh --uninstall`: versions before 1.9 do
@@ -683,11 +645,6 @@ fn quoted(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-fn russian_on(dir: &Path) -> String {
-    format!("& {} --lang ru", quoted(&dir.join("install.ps1")))
-}
-
-#[cfg(windows)]
 fn russian_off(dir: &Path) -> String {
     format!(
         "$env:Path = {node} + ';' + $env:ProgramFiles + '\\nodejs;' + $env:LOCALAPPDATA + \
@@ -700,10 +657,9 @@ fn russian_off(dir: &Path) -> String {
 
 /// Runs `script` in PowerShell with the user's ordinary rights.
 ///
-/// The window is usually elevated, and the service this starts would be too;
-/// it restarts Antigravity, which must stay at the user's level (see
-/// `patch_binary::launch_app`). So an elevated window goes through a one-shot
-/// scheduled task.
+/// The window is usually elevated, and the uninstaller would then miss what the
+/// user's own installer registered. So an elevated window goes through a
+/// one-shot scheduled task.
 #[cfg(windows)]
 fn run_as_user(dir: &Path, script: &str) -> Result<String, String> {
     let work = std::env::temp_dir().join(format!("agp-addon-run-{}", std::process::id()));
@@ -832,12 +788,17 @@ mod tests {
 
     #[test]
     fn a_release_name_is_taken_only_as_a_plain_version() {
-        let of = |tag: &str| Addon::Russian.release(&format!(r#"{{"tag_name":"{tag}"}}"#));
+        let of = |tag: &str| {
+            let url = format!("https://github.com/a/b/releases/download/{tag}/usage-monitor.zip");
+            Addon::Limits.release(&format!(
+                r#"{{"tag_name":"{tag}","assets":[{{"name":"usage-monitor.zip","digest":"sha256:ab","browser_download_url":"{url}"}}]}}"#
+            ))
+        };
         assert_eq!(of("v1.12.0").unwrap().version, "1.12.0");
         for bad in ["1.12.0", "v", "v1/../x", "v1.2-beta"] {
             assert_eq!(of(bad), None, "{bad}");
         }
-        assert_eq!(Addon::Russian.release("not json"), None);
+        assert_eq!(Addon::Limits.release("not json"), None);
     }
 
     #[test]
@@ -849,7 +810,7 @@ mod tests {
         let found = of(&format!(
             r#"{{"name":"usage-monitor.zip","digest":"sha256:AB","browser_download_url":"{url}"}}"#
         ));
-        let want = Release { version: "1.7.0".into(), url: url.into(), sha256: Some("ab".into()) };
+        let want = Release { version: "1.7.0".into(), url: url.into(), sha256: "ab".into() };
         assert_eq!(found, Some(want));
         assert_eq!(of(""), None);
         assert_eq!(of(&format!(r#"{{"name":"usage-monitor.zip","browser_download_url":"{url}"}}"#)), None);
@@ -875,11 +836,20 @@ mod tests {
     fn flip_a_switch_here() {
         let Ok(wanted) = std::env::var("AG_SWITCH") else { return };
         let (name, state) = wanted.split_once(':').unwrap();
-        let addon = if name == "limits" { Addon::Limits } else { Addon::Russian };
+        assert_eq!(name, "limits");
+        let addon = Addon::Limits;
         addon.set(state == "on").unwrap();
         assert_eq!(addon.is_on(), state == "on");
         std::thread::sleep(Duration::from_secs(20));
         println!("{}", diagnosis());
+    }
+
+    /// Live: takes the language pack off this machine.
+    #[test]
+    #[ignore]
+    fn retire_the_language_pack_here() {
+        println!("{:?}", retire_langpack());
+        assert!(!langpack_dir().exists() && !autostart_file().exists());
     }
 
     /// Network: what the pinned addresses serve is what was checked.
