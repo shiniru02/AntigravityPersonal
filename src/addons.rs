@@ -40,6 +40,8 @@ pub struct Row {
     pub on: bool,
     /// Installed and older than what `source` offers.
     pub outdated: bool,
+    pub installed: Option<String>,
+    pub available: Option<String>,
 }
 
 /// By number: an account that takes over an author's name does not get it.
@@ -67,9 +69,9 @@ enum Proof {
 /// The latest releases, once asked for, in the order of `Addon::ALL`.
 static LATEST: Mutex<[Option<Release>; 1]> = Mutex::new([None]);
 
-const LIMITS_VERSION: &str = "1.6.6";
-const LIMITS_URL: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/download/v1.6.6/usage-monitor.zip";
-const LIMITS_TREE: &str = "68dff8ecbf6b514547989930f0c4cf78699b2c36ef5a01faba10565a052887ed";
+const LIMITS_VERSION: &str = "1.6.7";
+const LIMITS_URL: &str = "https://github.com/yuhuan-dev/antigravity-usage-monitor/releases/download/v1.6.7/usage-monitor.zip";
+const LIMITS_TREE: &str = "3838b0fdb4aa58e02a80597b5839630d494bdd2fddf85bfc143e735970f0806a";
 const LIMITS_NAME: &str = "usage-monitor";
 
 pub const DEBUG_PORT_FLAG: &str = "--remote-debugging-port=0";
@@ -165,20 +167,29 @@ impl Addon {
     }
 
     pub fn row(self) -> Row {
+        let installed = self.installed_version();
+        let source = self.source().0;
+        let outdated = installed
+            .as_deref()
+            .is_some_and(|v| crate::update::newer(v, &source));
         Row {
             on: self.is_on(),
-            outdated: self
-                .installed_version()
-                .is_some_and(|v| crate::update::newer(&v, &self.source().0)),
+            outdated,
+            installed,
+            available: outdated.then_some(source),
         }
     }
 
     /// Puts the add-on the way the switch says. On also brings an older copy to
-    /// the pinned version.
+    /// the pinned version and drops any leftover `.git` directory from an earlier
+    /// manual clone.
     pub fn set(self, on: bool) -> Result<(), String> {
         match (self, on) {
             (Addon::Limits, true) => {
-                if self.installed_version().is_none() || self.row().outdated {
+                if self.installed_version().is_none()
+                    || self.row().outdated
+                    || has_git(&self.dir())
+                {
                     self.fetch()?;
                 }
                 self.switch_plugin(true)
@@ -191,11 +202,14 @@ impl Addon {
     /// Antigravity stays open: a changed `plugin.json` makes it load the plugin
     /// again.
     pub fn update(self) -> Result<Option<String>, String> {
-        if !self.is_on() || !self.row().outdated {
+        if !self.is_on() {
             return Ok(None);
         }
-        self.fetch()?;
-        Ok(self.installed_version())
+        if self.row().outdated || has_broken_git(&self.dir()) {
+            self.fetch()?;
+            return Ok(self.installed_version());
+        }
+        Ok(None)
     }
 
     /// Antigravity is closed first: it keeps `config.json` in memory and would
@@ -223,12 +237,7 @@ impl Addon {
             let sum = crate::update::sha256_hex(&bytes);
             std::fs::write(&archive, bytes).map_err(|e| format!("запись архива: {e}"))?;
             unpack(&archive, &unpacked)?;
-            // The archive holds one directory with everything in it.
-            let root = std::fs::read_dir(&unpacked)
-                .ok()
-                .and_then(|mut d| d.next()?.ok())
-                .map(|e| e.path())
-                .ok_or("архив пуст")?;
+            let root = find_plugin_root(&unpacked, self.manifest()).ok_or("архив пуст")?;
             let got = tree_digest(&root).map_err(|e| format!("проверка файлов: {e}"))?;
             let names_itself =
                 version_in(&root.join(self.manifest())).as_deref() == Some(version.as_str());
@@ -240,11 +249,53 @@ impl Addon {
             if !same {
                 return Err("файлы не совпали с проверенной версией, установка отменена".into());
             }
-            copy_tree(&root, &self.dir(), self.manifest()).map_err(|e| format!("копирование: {e}"))
+            sync_tree(&root, &self.dir(), self.manifest()).map_err(|e| format!("копирование: {e}"))
         })();
         let _ = std::fs::remove_dir_all(&work);
         result
     }
+}
+
+fn has_git(dir: &Path) -> bool {
+    dir.join(".git").exists()
+}
+
+fn has_broken_git(dir: &Path) -> bool {
+    dir.join(".git").join("index.lock").exists()
+}
+
+/// Removes a stale `.git` directory containing `index.lock` from an enabled
+/// add-on so its own ZIP updater stops failing. `None` when nothing was broken.
+pub fn repair_broken_git() -> Option<Result<(), String>> {
+    repair_broken_git_in(Addon::ALL.into_iter().filter(|a| a.is_on()).map(|a| (a.title(), a.dir())))
+}
+
+fn repair_broken_git_in<'a>(
+    addons: impl IntoIterator<Item = (&'a str, PathBuf)>,
+) -> Option<Result<(), String>> {
+    let mut fixed = false;
+    for (title, dir) in addons {
+        if has_broken_git(&dir) {
+            if let Err(e) = remove_dir_with_retry(&dir.join(".git")) {
+                return Some(Err(format!("{title}: {e}")));
+            }
+            fixed = true;
+        }
+    }
+    fixed.then_some(Ok(()))
+}
+
+fn find_plugin_root(unpacked: &Path, manifest: &str) -> Option<PathBuf> {
+    if unpacked.join(manifest).is_file() {
+        return Some(unpacked.to_path_buf());
+    }
+    for entry in std::fs::read_dir(unpacked).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() && path.join(manifest).is_file() {
+            return Some(path);
+        }
+    }
+    None
 }
 
 fn version_in(manifest: &Path) -> Option<String> {
@@ -254,7 +305,7 @@ fn version_in(manifest: &Path) -> Option<String> {
 }
 
 /// Asks for the latest releases every hour and calls `found` once for each new
-/// one.
+/// one, or again while an enabled add-on still needs an update or repair.
 pub fn watch(found: impl Fn(Addon) + Send + 'static) {
     let _ = std::thread::Builder::new().name("addon-check".into()).spawn(move || loop {
         let mut wait = CHECK_EVERY;
@@ -266,7 +317,9 @@ pub fn watch(found: impl Fn(Addon) + Send + 'static) {
             let is_new = LATEST.lock().is_ok_and(|mut known| {
                 known[addon as usize].replace(latest.clone()) != Some(latest)
             });
-            if is_new {
+            let needs_action =
+                addon.is_on() && (addon.row().outdated || has_broken_git(&addon.dir()));
+            if is_new || needs_action {
                 found(addon);
             }
         }
@@ -282,7 +335,15 @@ pub fn diagnosis() -> String {
     for addon in Addon::ALL {
         let version = addon.installed_version().unwrap_or_else(|| "не установлено".into());
         let state = if addon.is_on() { "включено" } else { "выключено" };
-        let _ = writeln!(out, "{}: {state}, {version}", addon.title());
+        let dir = addon.dir();
+        let git_note = if has_broken_git(&dir) {
+            " (.git/index.lock)"
+        } else if has_git(&dir) {
+            " (.git)"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "{}: {state}, {version}{git_note}", addon.title());
     }
     #[cfg(windows)]
     let data = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default());
@@ -558,17 +619,174 @@ fn tree_digest(dir: &Path) -> std::io::Result<String> {
     Ok(hex::encode(hash.finalize()))
 }
 
-/// `last` goes last: a new `plugin.json` makes Antigravity load the plugin, and
-/// the rest of it has to be there by then.
-fn copy_tree(from: &Path, to: &Path, last: &str) -> std::io::Result<()> {
-    let mut files = files_under(from)?;
-    files.sort_by_key(|rel| rel == Path::new(last));
-    for rel in files {
-        let target = to.join(&rel);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+/// Runtime directories inside a plugin root that belong to local installs
+/// rather than the archive itself (`usage-monitor`'s `isSafeCopyPath`).
+fn preserve_runtime_dir(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    name.eq_ignore_ascii_case(".data")
+        || name.eq_ignore_ascii_case("node_modules")
+        || name.eq_ignore_ascii_case("plan")
+}
+
+fn is_transient_fs_err(e: &std::io::Error) -> bool {
+    cfg!(windows)
+        && (e.kind() == std::io::ErrorKind::PermissionDenied
+            || matches!(e.raw_os_error(), Some(5 | 32)))
+}
+
+fn clear_readonly(path: &Path) {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return;
         }
-        std::fs::copy(from.join(&rel), target)?;
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+}
+
+fn clear_readonly_recursive(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            clear_readonly_recursive(&path);
+        } else {
+            clear_readonly(&path);
+        }
+    }
+    clear_readonly(dir);
+}
+
+fn remove_file_with_retry(path: &Path) -> std::io::Result<()> {
+    for attempt in 0..8 {
+        clear_readonly(path);
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if is_transient_fs_err(&e) && attempt < 7 => {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+fn remove_dir_with_retry(path: &Path) -> std::io::Result<()> {
+    for attempt in 0..8 {
+        clear_readonly_recursive(path);
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if is_transient_fs_err(&e) && attempt < 7 => {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+fn copy_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    for attempt in 0..8 {
+        if to.exists() {
+            clear_readonly(to);
+        }
+        match std::fs::copy(from, to) {
+            Ok(_) => return Ok(()),
+            Err(e) if is_transient_fs_err(&e) && attempt < 7 => {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+fn ensure_parent_dirs(to: &Path, rel: &Path) -> std::io::Result<()> {
+    let Some(parent_rel) = rel.parent() else {
+        return Ok(());
+    };
+    let mut cur = to.to_path_buf();
+    for comp in parent_rel.components() {
+        cur.push(comp);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if !meta.file_type().is_dir() {
+                remove_file_with_retry(&cur)?;
+            }
+        }
+    }
+    std::fs::create_dir_all(to.join(parent_rel))
+}
+
+fn prune_extraneous(from: &Path, to: &Path, rel: &Path) -> std::io::Result<()> {
+    let cur_to = if rel.as_os_str().is_empty() {
+        to.to_path_buf()
+    } else {
+        to.join(rel)
+    };
+    let Ok(entries) = std::fs::read_dir(&cur_to) else {
+        return Ok(());
+    };
+    let at_root = rel.as_os_str().is_empty();
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if at_root && preserve_runtime_dir(&name) {
+            continue;
+        }
+        let child_rel = rel.join(&name);
+        let child_to = entry.path();
+        let kind = entry.file_type()?;
+        let child_from = from.join(&child_rel);
+        let from_meta = std::fs::symlink_metadata(&child_from).ok();
+        match (kind.is_dir(), from_meta) {
+            (true, Some(m)) if m.file_type().is_dir() => {
+                prune_extraneous(from, to, &child_rel)?;
+            }
+            (true, _) => {
+                remove_dir_with_retry(&child_to)?;
+            }
+            (false, Some(m)) if m.file_type().is_file() => {}
+            (false, _) => {
+                remove_file_with_retry(&child_to)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Synchronises `from` into `to`, deleting leftover `.git` and stale files from
+/// older versions before writing `last` (`plugin.json`) so Antigravity only
+/// reloads once the full tree is clean.
+fn sync_tree(from: &Path, to: &Path, last: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    let files = files_under(from)?;
+    let last_rel = Path::new(last);
+    let mut deferred = None;
+    for rel in files {
+        if rel == last_rel {
+            deferred = Some(rel);
+            continue;
+        }
+        ensure_parent_dirs(to, &rel)?;
+        let target = to.join(&rel);
+        if std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_dir()) {
+            remove_dir_with_retry(&target)?;
+        }
+        copy_with_retry(&from.join(&rel), &target)?;
+    }
+    prune_extraneous(from, to, Path::new(""))?;
+    if let Some(rel) = deferred {
+        ensure_parent_dirs(to, &rel)?;
+        copy_with_retry(&from.join(&rel), &to.join(&rel))?;
     }
     Ok(())
 }
@@ -873,5 +1091,99 @@ mod tests {
             std::fs::remove_dir_all(&work).unwrap();
             assert_eq!(got, want);
         }
+    }
+
+    #[test]
+    fn sync_tree_clears_git_and_stale_files_and_writes_manifest_last() {
+        let root = std::env::temp_dir().join(format!("agp-sync-{}", std::process::id()));
+        let _ = remove_dir_with_retry(&root);
+        let src = root.join("src");
+        let dst = root.join("dst");
+
+        std::fs::create_dir_all(src.join("sidecars/panel")).unwrap();
+        std::fs::write(src.join("plugin.json"), r#"{"version":"1.6.7"}"#).unwrap();
+        std::fs::write(src.join("sidecars/panel/main.mjs"), "new").unwrap();
+        std::fs::write(src.join("new_dir_as_file"), "file").unwrap();
+
+        // Simulate an old git checkout overlaid with stale files, read-only packfiles,
+        // and runtime directories that must survive.
+        std::fs::create_dir_all(dst.join(".git/objects/pack")).unwrap();
+        std::fs::write(dst.join(".git/index.lock"), "").unwrap();
+        let pack = dst.join(".git/objects/pack/pack-1.pack");
+        std::fs::write(&pack, "pack").unwrap();
+        let mut perms = std::fs::metadata(&pack).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&pack, perms).unwrap();
+
+        std::fs::create_dir_all(dst.join("sidecars/panel")).unwrap();
+        std::fs::write(dst.join("sidecars/panel/old.mjs"), "stale").unwrap();
+        std::fs::create_dir_all(dst.join("new_dir_as_file")).unwrap();
+        std::fs::write(dst.join("new_dir_as_file/sub"), "old").unwrap();
+        std::fs::create_dir_all(dst.join(".data")).unwrap();
+        std::fs::write(dst.join(".data/keep.json"), "{}").unwrap();
+        std::fs::create_dir_all(dst.join("node_modules/pkg")).unwrap();
+        std::fs::write(dst.join("node_modules/pkg/index.js"), "").unwrap();
+        std::fs::write(dst.join("plugin.json"), r#"{"version":"1.6.6"}"#).unwrap();
+
+        sync_tree(&src, &dst, "plugin.json").unwrap();
+
+        assert!(!dst.join(".git").exists(), ".git must be removed");
+        assert!(!dst.join("sidecars/panel/old.mjs").exists(), "stale file must be pruned");
+        assert!(dst.join("new_dir_as_file").is_file(), "dir-to-file conflict resolved");
+        assert!(dst.join("sidecars/panel/main.mjs").is_file());
+        assert_eq!(version_in(&dst.join("plugin.json")).as_deref(), Some("1.6.7"));
+        assert!(dst.join(".data/keep.json").is_file(), ".data must survive");
+        assert!(dst.join("node_modules/pkg/index.js").is_file(), "node_modules must survive");
+
+        let _ = remove_dir_with_retry(&root);
+    }
+
+    #[test]
+    fn find_plugin_root_accepts_wrapped_and_flat_unpacks() {
+        let root = std::env::temp_dir().join(format!("agp-root-{}", std::process::id()));
+        let _ = remove_dir_with_retry(&root);
+
+        let wrapped = root.join("wrapped");
+        std::fs::create_dir_all(wrapped.join("usage-monitor")).unwrap();
+        std::fs::write(wrapped.join("extra-file"), "").unwrap();
+        std::fs::write(wrapped.join("usage-monitor/plugin.json"), "{}").unwrap();
+        assert_eq!(
+            find_plugin_root(&wrapped, "plugin.json"),
+            Some(wrapped.join("usage-monitor"))
+        );
+
+        let flat = root.join("flat");
+        std::fs::create_dir_all(&flat).unwrap();
+        std::fs::write(flat.join("plugin.json"), "{}").unwrap();
+        assert_eq!(find_plugin_root(&flat, "plugin.json"), Some(flat.clone()));
+
+        let _ = remove_dir_with_retry(&root);
+    }
+
+    #[test]
+    fn repair_broken_git_removes_only_locked_git_dirs() {
+        let root = std::env::temp_dir().join(format!("agp-repair-git-{}", std::process::id()));
+        let _ = remove_dir_with_retry(&root);
+
+        let broken = root.join("broken");
+        std::fs::create_dir_all(broken.join(".git/objects")).unwrap();
+        std::fs::write(broken.join(".git/index.lock"), "").unwrap();
+        let ro = broken.join(".git/objects/obj");
+        std::fs::write(&ro, "x").unwrap();
+        let mut perms = std::fs::metadata(&ro).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&ro, perms).unwrap();
+
+        let healthy = root.join("healthy");
+        std::fs::create_dir_all(healthy.join(".git")).unwrap();
+
+        assert!(repair_broken_git_in([("broken", broken.clone()), ("healthy", healthy.clone())])
+            .unwrap()
+            .is_ok());
+        assert!(!broken.join(".git").exists());
+        assert!(healthy.join(".git").exists());
+        assert!(repair_broken_git_in([("healthy", healthy.clone())]).is_none());
+
+        let _ = remove_dir_with_retry(&root);
     }
 }

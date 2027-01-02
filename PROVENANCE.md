@@ -3,7 +3,7 @@
 Репозиторий проекта Antigravity Personal:
 https://github.com/shiniru02/AntigravityPersonal
 
-Версия: 2.37.9.
+Версия: 2.43.
 Сборки для macOS arm64 и Windows x64.
 
 Изменения: удалены активация GUI/TUI, Telegram-коды, сбор HWID и клиент

@@ -639,13 +639,20 @@ fn addon_row(app: &mut App, ui: &mut egui::Ui, addon: Addon, row: &crate::addons
     let flipped = widgets::switch_row(ui, &mut on, enabled, addon.title(), |ui| {
         ui.horizontal(|ui| {
             ui.label(addon.title()).on_hover_text(addon.hint());
+            match (row.installed.as_deref(), row.available.as_deref()) {
+                (Some(cur), Some(next)) => widgets::hint(ui, &format!("v{cur} → v{next}")),
+                (Some(cur), None) => widgets::hint(ui, &format!("v{cur}")),
+                _ => {}
+            }
             if row.on && row.outdated {
                 update = widgets::command(ui, widgets::REFRESH, "Обновить", false, enabled).clicked();
             }
         });
     });
-    if flipped || update {
+    if flipped {
         app.worker.send(Cmd::SetAddon(addon, on));
+    } else if update {
+        app.worker.send(Cmd::UpdateAddon(addon));
     }
 }
 

@@ -142,6 +142,7 @@ impl App {
             worker.send(Cmd::AfterUpdate(update::previous_copy()));
         }
         worker.send(Cmd::RetireLangpack);
+        worker.send(Cmd::RepairAddons);
         let addon_worker = worker.clone();
         crate::addons::watch(move |addon| addon_worker.send(Cmd::UpdateAddon(addon)));
         let update_ctx = cc.egui_ctx.clone();

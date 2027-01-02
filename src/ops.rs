@@ -343,6 +343,9 @@ pub enum Cmd {
     UpdateAddon(Addon),
     /// Takes the old Russian-interface add-on off, once per start.
     RetireLangpack,
+    /// Removes a stale `.git/index.lock` left over from an earlier manual
+    /// clone so the plugin's own updater works again.
+    RepairAddons,
     /// Signs the patched app so that its own updater works (macOS).
     AllowUpdates(PathBuf),
     SetOwnProxy { text: String, enable: bool },
@@ -680,6 +683,20 @@ fn run_worker(
                 Some(Err(e)) => {
                     ctx.log(Level::Err, format!("Старый русификатор удалить не получилось — {e}"))
                 }
+            },
+            Cmd::RepairAddons => match crate::addons::repair_broken_git() {
+                None => {}
+                Some(Ok(())) => {
+                    ctx.log(
+                        Level::Ok,
+                        "Показ лимитов: удалена старая папка .git, мешавшая обновлению.",
+                    );
+                    push_status(&mut ctx, Scan::System);
+                }
+                Some(Err(e)) => ctx.log(
+                    Level::Warn,
+                    format!("Не удалось убрать старую папку .git у дополнения — {e}"),
+                ),
             },
             Cmd::UpdateAddon(addon) => {
                 let title = addon.title();
